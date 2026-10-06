@@ -261,13 +261,9 @@ namespace WorkOrderL06
                         sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
 
                         filha1 += dr["Filha_Serial_Number"].ToString() + ",,," + dr["Filha_Part_Number"].ToString() + ",," + Environment.NewLine;
+                        SN += dr["Serial_Number"].ToString() + Environment.NewLine;
+                        filhaSN1 += dr["Filha_Serial_Number"].ToString() + Environment.NewLine;
 
-                        
-                            SN += dr["Serial_Number"].ToString() + Environment.NewLine;
-                        
-                        
-                            filhaSN1 += dr["Filha_Serial_Number"].ToString() + Environment.NewLine;
-                        
                         listaIDP.Add((int)dr["idProduct"]);
                     }
                     else if (pcb == qtdPCB)
@@ -284,7 +280,7 @@ namespace WorkOrderL06
                         filha1 += dr["Filha_Serial_Number"].ToString() + ",,," + dr["Filha_Part_Number"].ToString() + ",,";
                         SN += dr["Serial_Number"].ToString();
                         filhaSN1 += dr["Filha_Serial_Number"].ToString();
-                        
+
                         sbtxt.AppendLine(filha1);
                         if (panel["PNMae_MB_Painel"].ToString() == "1")
                         {
@@ -296,18 +292,17 @@ namespace WorkOrderL06
                         }
                         listaIDP.Add((int)dr["idProduct"]);
 
+                        // Reseta para o próximo painel
                         filha1 = string.Empty;
-                        filha2 = string.Empty;
                         SN = string.Empty;
                         filhaSN1 = string.Empty;
-                        filhaSN2 = string.Empty;
                         pcb = 0;
                     }
 
                     pcb++;
                     linha++;
 
-                    if (linha == (qtddigitado * 2))
+                    if (linha == (qtddigitado * qtdPCB))
                     {
                         break;
                     }
