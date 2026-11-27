@@ -10,6 +10,7 @@ using System.Linq;
 using System.Net;
 using System.ServiceModel;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using static System.Windows.Forms.VisualStyles.VisualStyleElement.Button;
 using static System.Windows.Forms.VisualStyles.VisualStyleElement.ProgressBar;
@@ -26,13 +27,22 @@ namespace WorkOrderL06
         RegResponseWO regWOUS = null;
         RegResponseWO regWOLD = null;
 
+        private FileSystemWatcher watcher;
+
+        private string _dataWatcher = DateTime.Now.ToString("yyyyMMdd");
+
         private string PNMae_MB = string.Empty;
         private string PNFilha_IO = string.Empty;
         private string PNFilha_US = string.Empty;
         private string PNFilha_LD = string.Empty;
 
         private string caminhoFotos = ConfigurationManager.AppSettings["LaiserFotos"];
-        private string CaminhoLaiser = ConfigurationManager.AppSettings["CaminhoLaiser"];
+        public static string NomeArquivo = ConfigurationManager.AppSettings["NomeArquivo"];
+        public static string CaminhoLaiser = ConfigurationManager.AppSettings["CaminhoLaiser"];
+        private string CaminhoLaiserBK = ConfigurationManager.AppSettings["CaminhoLaiserBK"];
+        private string CaminhoLaiserSF = ConfigurationManager.AppSettings["CaminhoLaiserSF"];
+
+        private static readonly object _logLock = new object();
 
         private int qtdPCB = 0;
         private int qtdPCBFILHA = 0;
@@ -51,6 +61,279 @@ namespace WorkOrderL06
         public Form1()
         {
             InitializeComponent();
+            IniciarWatcher();
+            CaminhoLaiser = Path.Combine(CaminhoLaiser, NomeArquivo);
+            CaminhoLaiserBK = Path.Combine(CaminhoLaiserBK, NomeArquivo);
+
+        }
+
+        private void OnChanged(object sender, FileSystemEventArgs e)
+        {
+            try
+            {
+                Log($"Arquivo alterado: {e.FullPath}");
+                Thread.Sleep(2000);
+                AtualisaDB();
+            }
+            catch (Exception ex)
+            {
+                Log("Erro OnChanged: " + ex);
+            }
+        }
+
+        private void AtualisaDB()
+        {
+            string caminhoSF = Path.Combine(CaminhoLaiserSF,DateTime.Now.ToString("yyyyMMdd"),NomeArquivo);
+            if (AguardarArquivoLiberado(caminhoSF,60))
+            {
+                List<string> seriais = LerSeriaisArquivo();
+
+                List<string> seriaisBK = LerSeriaisArquivoBK();
+                    
+                List<string> seriaisIguais = seriais
+                    .Intersect(seriaisBK)
+                    .ToList();
+
+                List<SerialInfo> dados = ConsultarBanco(seriaisBK);
+
+                int dadosQTD = dados.Count(x => x.StatusCode == 1);
+                int IguaisBKQTD = seriaisIguais.Count;
+
+               
+                string sql = $@"update product set status_code = '2' WHERE Serial_Number IN
+                        (
+                            '{string.Join("','", seriaisIguais)}'
+                        )";
+                ConexaoDB.CRUD_tabela(sql);
+
+                dados.Clear();
+
+                dados = ConsultarBanco(seriaisBK);
+                dadosQTD = dados.Count(x => x.StatusCode == 1);
+
+
+                if (dadosQTD == 0)
+                {
+                    this.BeginInvoke(new Action(() =>
+                    {
+                        btnMudarFile(true);
+                    }));
+                }
+                
+            }
+        }
+
+        private List<SerialInfo> ConsultarBanco(List<string> seriais)
+        {
+            List<SerialInfo> lista =
+                new List<SerialInfo>();
+
+            if (seriais.Count == 0)
+                return lista;
+
+            string sql = $@"SELECT WorkOrder,Serial_Number,Status_Code
+                            FROM product
+                            WHERE Serial_Number IN
+                            (
+                                '{string.Join("','", seriais)}'
+                            )
+                            ORDER BY WorkOrder,
+                                     Serial_Number";
+
+            DataTable dt =
+                ConexaoDB.Carrega_Tabela(sql);
+
+            foreach (DataRow dr in dt.Rows)
+            {
+                lista.Add(new SerialInfo
+                {
+                    WorkOrder =
+                        dr["WorkOrder"].ToString(),
+
+                    SerialNumber =
+                        dr["Serial_Number"].ToString(),
+
+                    StatusCode =
+                        Convert.ToInt32(
+                            dr["Status_Code"])
+                });
+            }
+
+            return lista;
+        }
+
+
+        private List<string> LerSeriaisArquivo()
+        {
+            string arquivo = Path.Combine(CaminhoLaiserSF,DateTime.Now.ToString("yyyyMMdd"),NomeArquivo);
+
+            if (!File.Exists(arquivo))
+            {
+                MessageBox.Show(
+                    "Arquivo não encontrado:\r\n" + arquivo);
+
+                return new List<string>();
+            }
+
+            List<string> lista = new List<string>();
+
+            foreach (string linha in File.ReadAllLines(arquivo))
+            {
+                if (string.IsNullOrWhiteSpace(linha))
+                    continue;
+
+                string[] partes = linha.Split(',');
+
+                if (partes.Length > 0)
+                {
+                    if (partes[0].Length == 16 && partes[0].Substring(14, 2) == "MB")
+                    {
+                        string serial = partes[0].Trim();
+
+                        if (!string.IsNullOrWhiteSpace(serial))
+                            lista.Add(serial);
+                    }
+                }
+            }
+
+            return lista.Distinct().ToList();
+        }
+
+        private List<string> LerSeriaisArquivoBK()
+        {
+            //CaminhoLaiserBK
+
+            if (!File.Exists(CaminhoLaiserBK))
+            {
+                MessageBox.Show(
+                    "Arquivo não encontrado:\r\n" + CaminhoLaiserBK);
+
+                return new List<string>();
+            }
+
+            List<string> lista = new List<string>();
+
+            foreach (string linha in File.ReadAllLines(CaminhoLaiserBK))
+            {
+                if (string.IsNullOrWhiteSpace(linha))
+                    continue;
+
+                string[] partes = linha.Split(',');
+
+                if (partes.Length > 0)
+                {
+                    if (partes[0].Length == 16 && partes[0].Substring(14, 2) == "MB")
+                    {
+                        string serial = partes[0].Trim();
+
+                        if (!string.IsNullOrWhiteSpace(serial))
+                            lista.Add(serial);
+                    }
+                }
+            }
+
+            return lista.Distinct().ToList();
+        }
+
+        private void IniciarWatcher()
+        {
+            string caminho = Path.Combine(
+                             CaminhoLaiserSF,
+                             DateTime.Now.ToString("yyyyMMdd"));
+            try
+            {
+
+                if (!Directory.Exists(caminho))
+                {
+                    Directory.CreateDirectory(caminho);
+                    Log($"Diretóri CRIADO: {caminho}");
+                }
+
+                watcher?.Dispose();
+
+                watcher = new FileSystemWatcher
+                {
+                    Path = caminho,
+                    Filter = "*.txt",
+                    IncludeSubdirectories = false,
+                    NotifyFilter =
+                        NotifyFilters.FileName |
+                        NotifyFilters.LastWrite |
+                        NotifyFilters.Size,
+                    InternalBufferSize = 64 * 1024
+                };
+
+                watcher.Changed += OnChanged;
+               
+                watcher.Error += OnWatcherError;
+
+                watcher.EnableRaisingEvents = true;
+
+                Log("Watcher iniciado com sucesso");
+            }
+            catch (Exception ex)
+            {
+                Log("Erro IniciarWatcher: " + ex);
+            }
+        }
+
+        private async void OnWatcherError(object sender, ErrorEventArgs e)
+        {
+            Log($"Erro detectado no FileSystemWatcher: {e.GetException().Message}");
+
+            // Desabilita o watcher corrompido
+            if (watcher != null)
+            {
+                watcher.EnableRaisingEvents = false;
+                watcher.Dispose();
+                watcher = null;
+            }
+
+            // Loop de tentativa de reconexão
+            
+
+            // Reinicia o monitoramento
+            IniciarWatcher();
+
+            // Processa todos os arquivos que surgiram enquanto a rede esteve fora do ar
+            
+        }
+
+        public static bool AguardarArquivoLiberado(string diretorio, int timeoutSegundos = 30)
+        {
+            //diretorio = Path.Combine(diretorio, DateTime.Now.ToString("yyyyMMdd"), NomeArquivo);
+
+            DateTime limite = DateTime.Now.AddSeconds(timeoutSegundos);
+
+            while (DateTime.Now < limite)
+            {
+                try
+                {
+                    using (FileStream fs = new FileStream(
+                        diretorio,
+                        FileMode.Open,
+                        FileAccess.ReadWrite,
+                        FileShare.None))
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    Thread.Sleep(1000);
+                }
+            }
+
+            return false;
+        }
+
+        public static bool ArquivoFinalizado(string arquivo)
+        {
+            long tamanho1 = new FileInfo(arquivo).Length;
+            Thread.Sleep(2000);
+            long tamanho2 = new FileInfo(arquivo).Length;
+
+            return tamanho1 == tamanho2;
         }
 
         private void Form1_Load(object sender, EventArgs e)
@@ -91,7 +374,7 @@ namespace WorkOrderL06
             }
         }
 
-        public RegResponseWO roda(string token ,string workOrder)
+        public RegResponseWO roda(string token, string workOrder)
         {
             RegResponseWO regResponseWO = new RegResponseWO();
             string urlToWO = ConfigurationManager.AppSettings["UrlServerAPI"];
@@ -126,21 +409,30 @@ namespace WorkOrderL06
 
         private void btnCarregarTXT_Click(object sender, EventArgs e)
         {
-            if (string.IsNullOrEmpty(txtWO_Number_Mae.Text))
+            if (!File.Exists(CaminhoLaiser))
             {
-                MessageBox.Show("Não existe WorkOrder !!!!");
-                btnCancelar();
-                return;
+                using (File.Create(CaminhoLaiser))
+                {
+                }
+                Log($"Arquivo criado: {CaminhoLaiser}");
             }
 
-
-            if (File.Exists(CaminhoLaiser))
+            if (AguardarArquivoLiberado(CaminhoLaiser, 60))
             {
+                if (string.IsNullOrEmpty(txtWO_Number_Mae.Text))
+                {
+                    MessageBox.Show("Não existe WorkOrder !!!!");
+                    btnCancelar();
+                    return;
+                }
+
+
                 string conteudo = File.ReadAllText(CaminhoLaiser);
+
 
                 if (string.IsNullOrEmpty(conteudo) || conteudo.All(char.IsWhiteSpace))
                 {
-                    
+
                 }
                 else
                 {
@@ -157,315 +449,334 @@ namespace WorkOrderL06
                     txtListaScanner.ScrollToCaret();
                     return;
                 }
-            }
+                
 
-            string SSNIGUAL = string.Empty;
-            int linha = 0;
-            int pcb = 1;
-            
-            string SN = string.Empty;
-            string filha1 = string.Empty;
-            string filha2 = string.Empty;
-            string filhaSN1 = string.Empty;
-            string filhaSN2 = string.Empty;
-            string SKU_ = "";
-          
+                string SSNIGUAL = string.Empty;
+                int linha = 0;
+                int pcb = 1;
 
-            StringBuilder sbtxt = new StringBuilder();
-            
-            listaIDP.Clear();
-
-            if (string.IsNullOrEmpty(PNFilha_LD) && string.IsNullOrEmpty(PNFilha_US) && string.IsNullOrEmpty(PNFilha_IO))
-            {
-                string sqlio = $@"select p.idproduct,p.Serial_Number ,p.WorkOrder ,p.SKU,p.Product,p.MAC ";
-                      sqlio += $@"From product p ";
-                      sqlio += $@"where p.WorkOrder = '{txtWO_Number_Mae.Text}' and p.Status_Code = '0'";
-
-                DataTable dttxtMB = ConexaoDB.Carrega_Tabela(sqlio);
-
-                txtQtd_Mae_laser.Text = dttxtMB.Rows.Count.ToString();
-
-                SKU_ = dttxtMB.Rows[0]["SKU"].ToString();
-                var panel = ConexaoDB.Carrega_Tabela($@"select ps.PNMae_MB_Painel ,ps.PNFilha_IO_Painel , ps.PNFilha_US_Painel ,ps.PNFilha_LD_Painel  from product_sku ps where ps.SKU ='{SKU_}'").Rows[0];
+                string SN = string.Empty;
+                string filha1 = string.Empty;
+                string filha2 = string.Empty;
+                string filhaSN1 = string.Empty;
+                string filhaSN2 = string.Empty;
+                string SKU_ = "";
 
 
-                if (txtQtd_Mae_laser.Text == "0")
-                {
-                    MessageBox.Show("Não existe registro para gerar o TXT !!!!");
-                    btnCancelar();
-                    return;
-                }
-
-                timer2.Enabled = true;
-                btnMudarFile(false);
-
-                int qtddigitado = Convert.ToInt16(txtQtdLote.Text);
-
-                foreach (DataRow dr in dttxtMB.Rows)
-                {
-                    sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
-                        dr["Serial_Number"].ToString() + "," +
-                        dr["Product"].ToString() + "," +
-                        dr["SKU"].ToString() + ",," +
-                        dr["MAC"].ToString());
-
-                    sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
-                    sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
-
-                    listaIDP.Add((int)dr["idProduct"]);
-                    linha++;
-
-                    if (linha == (qtddigitado * 2))
-                    {
-                        break;
-                    }   
-                }
-            }
-            if (!string.IsNullOrEmpty(PNFilha_IO))
-            {
-                string sqlio  = $@"select idproduct,Serial_Number ,WorkOrder ,SKU,Product,MAC,Filha_Serial_Number ,Filha_WorkOrder,Filha_Part_Number,Filha_Tipo ";
-                       sqlio += $@"from product p inner join Product_filha pf ";
-                       sqlio += $@"on p.idProduct =pf.ProductID "; 
-                       sqlio += $@"where p.WorkOrder = '{txtWO_Number_Mae.Text}' and p.Status_Code = '0'";
-
-                DataTable dttxtio = ConexaoDB.Carrega_Tabela(sqlio);
-
-                txtQtd_Mae_laser.Text = dttxtio.Rows.Count.ToString();
-
-                if (txtQtd_Mae_laser.Text == "0")
-                {
-                    MessageBox.Show("Não existe registro para gerar o TXT !!!!");
-                    btnCancelar();
-                    return;
-                }
-
-                timer2.Enabled = true;
-                btnMudarFile(false);
-
-                SKU_ = dttxtio.Rows[0]["SKU"].ToString();
-                var panel = ConexaoDB.Carrega_Tabela($@"select ps.PNMae_MB_Painel ,ps.PNFilha_IO_Painel , ps.PNFilha_US_Painel ,ps.PNFilha_LD_Painel  from product_sku ps where ps.SKU ='{SKU_}'").Rows[0];
-
-                int qtddigitado = Convert.ToInt16(txtQtdLote.Text);
-
-                foreach (DataRow dr in dttxtio.Rows)
-                {
-                    if (pcb < qtdPCB)
-                    {
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
-                            dr["Serial_Number"].ToString() + "," +
-                            dr["Product"].ToString() + "," +
-                            dr["SKU"].ToString() + ",," +
-                            dr["MAC"].ToString());
-
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
-
-                        filha1 += dr["Filha_Serial_Number"].ToString() + ",,," + dr["Filha_Part_Number"].ToString() + ",," + Environment.NewLine;
-                        SN += dr["Serial_Number"].ToString() + Environment.NewLine;
-                        filhaSN1 += dr["Filha_Serial_Number"].ToString() + Environment.NewLine;
-
-                        listaIDP.Add((int)dr["idProduct"]);
-                    }
-                    else if (pcb == qtdPCB)
-                    {
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
-                           dr["Serial_Number"].ToString() + "," +
-                           dr["Product"].ToString() + "," +
-                           dr["SKU"].ToString() + ",," +
-                           dr["MAC"].ToString());
-
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
-
-                        filha1 += dr["Filha_Serial_Number"].ToString() + ",,," + dr["Filha_Part_Number"].ToString() + ",,";
-                        SN += dr["Serial_Number"].ToString();
-                        filhaSN1 += dr["Filha_Serial_Number"].ToString();
-
-                        sbtxt.AppendLine(filha1);
-                        if (panel["PNMae_MB_Painel"].ToString() == "1")
-                        {
-                            sbtxt.AppendLine(SN);
-                        }
-                        if (panel["PNFilha_IO_Painel"].ToString() == "1")
-                        {
-                            sbtxt.AppendLine(filhaSN1);
-                        }
-                        listaIDP.Add((int)dr["idProduct"]);
-
-                        // Reseta para o próximo painel
-                        filha1 = string.Empty;
-                        SN = string.Empty;
-                        filhaSN1 = string.Empty;
-                        pcb = 0;
-                    }
-
-                    pcb++;
-                    linha++;
-
-                    if (linha == (qtddigitado * qtdPCB))
-                    {
-                        break;
-                    }
-                }
-            }
-            if (!string.IsNullOrEmpty(PNFilha_US))
-            {
-                string sql = $@"SELECT p.idProduct,p.serial_number,p.workorder,p.sku,p.product,p.MAC, ";
-                sql += $@"GROUP_CONCAT(CASE WHEN pf.Filha_Serial_Number LIKE '%US' ";
-                sql += $@"THEN CONCAT(pf.Filha_Serial_Number, ',,,', pf.Filha_Part_Number, ',,') END) AS FILHA_US,";
-                sql += $@"GROUP_CONCAT(CASE WHEN pf.Filha_Serial_Number LIKE '%LD'";
-                sql += $@"THEN CONCAT(pf.Filha_Serial_Number, ',,,', pf.Filha_Part_Number, ',,') END) AS FILHA_LD ";
-                sql += $@"FROM product p ";
-                sql += $@"INNER JOIN product_filha pf ";
-                sql += $@"ON p.idProduct = pf.ProductID WHERE ";
-                sql += $@"p.WorkOrder = '{txtWO_Number_Mae.Text}' ";
-                sql += $@"AND p.status_Code = '0' ";
-                sql += $@"GROUP BY ";
-                sql += $@"p.idProduct,";
-                sql += $@"p.serial_number,";
-                sql += $@"p.workorder,";
-                sql += $@"p.sku,";
-                sql += $@"p.product,";
-                sql += $@"p.MAC ";
-                sql += $@"ORDER BY ";
-                sql += $@"p.idProduct;";
-
-                DataTable dttxt = ConexaoDB.Carrega_Tabela(sql);
-
-
-                txtQtd_Mae_laser.Text = dttxt.Rows.Count.ToString();
-
-                if (txtQtd_Mae_laser.Text == "0")
-                {
-                    MessageBox.Show("Não existe registro para gerar o TXT !!!!");
-                    return;
-                }
-
-                timer2.Enabled = true;
-                btnCarregarTXT.Enabled = false;
+                StringBuilder sbtxt = new StringBuilder();
 
                 listaIDP.Clear();
 
-                int qtddigitado = Convert.ToInt16(txtQtdLote.Text);
-
-                SKU_ = dttxt.Rows[0]["SKU"].ToString();
-                var panel = ConexaoDB.Carrega_Tabela($@"select ps.PNMae_MB_Painel ,ps.PNFilha_IO_Painel , ps.PNFilha_US_Painel ,ps.PNFilha_LD_Painel  from product_sku ps where ps.SKU ='{SKU_}'").Rows[0];
-
-
-                foreach (DataRow dr in dttxt.Rows)
+                if (string.IsNullOrEmpty(PNFilha_LD) && string.IsNullOrEmpty(PNFilha_US) && string.IsNullOrEmpty(PNFilha_IO))
                 {
+                    string sqlio = $@"select p.idproduct,p.Serial_Number ,p.WorkOrder ,p.SKU,p.Product,p.MAC ";
+                    sqlio += $@"From product p ";
+                    sqlio += $@"where p.WorkOrder = '{txtWO_Number_Mae.Text}' and p.Status_Code = '0'";
 
+                    DataTable dttxtMB = ConexaoDB.Carrega_Tabela(sqlio);
 
-                    if (pcb < qtdPCB)
+                    txtQtd_Mae_laser.Text = dttxtMB.Rows.Count.ToString();
+
+                    if(dttxtMB.Rows.Count == 0 )
                     {
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
+                        MessageBox.Show("Não existe registro para gerar o TXT !!!!");
+                        btnCancelar();
+                        return;
+
+                    }
+
+
+
+                    SKU_ = dttxtMB.Rows[0]["SKU"].ToString();
+                    var panel = ConexaoDB.Carrega_Tabela($@"select ps.PNMae_MB_Painel ,ps.PNFilha_IO_Painel , ps.PNFilha_US_Painel ,ps.PNFilha_LD_Painel  from product_sku ps where ps.SKU ='{SKU_}'").Rows[0];
+
+
+                    if (txtQtd_Mae_laser.Text == "0")
+                    {
+                        MessageBox.Show("Não existe registro para gerar o TXT !!!!");
+                        btnCancelar();
+                        return;
+                    }
+
+                    timer2.Enabled = true;
+                    btnMudarFile(false);
+
+                    int qtddigitado = Convert.ToInt16(txtQtdLote.Text);
+
+                    foreach (DataRow dr in dttxtMB.Rows)
+                    {
+                        if ( dr["Serial_Number"].ToString().Substring(14,2)== "IO")
+                        {
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString() + ",,," +
+                            dr["SKU"].ToString() + ",,");
+                        }
+                        else
+                        {
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
                             dr["Serial_Number"].ToString() + "," +
                             dr["Product"].ToString() + "," +
                             dr["SKU"].ToString() + ",," +
                             dr["MAC"].ToString());
 
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
 
-                        filha1 += dr["FILHA_US"].ToString() + "\n";
-                        filha2 += dr["FILHA_LD"].ToString() + "\n";
-                        SN += dr["Serial_Number"].ToString() + "\n";
-                        filhaSN1 += dr["FILHA_US"].ToString().Substring(0, 16) + "\n";
-                        filhaSN2 += dr["FILHA_LD"].ToString().Substring(0, 16) + "\n";
+                        }
+
                         listaIDP.Add((int)dr["idProduct"]);
+                        linha++;
 
-                    }
-                    else if (pcb == qtdPCB)
-                    {
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
-                           dr["Serial_Number"].ToString() + "," +
-                           dr["Product"].ToString() + "," +
-                           dr["SKU"].ToString() + ",," +
-                           dr["MAC"].ToString());
-
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
-                        sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
-
-                        filha1 += dr["FILHA_US"].ToString();
-                        filha2 += dr["FILHA_LD"].ToString();
-                        SN += dr["Serial_Number"].ToString();
-                        filhaSN1 += dr["FILHA_US"].ToString().Substring(0, 16);
-                        filhaSN2 += dr["FILHA_LD"].ToString().Substring(0, 16);
-                        sbtxt.AppendLine(filha1);
-                        sbtxt.AppendLine(filha2);
-                        
-                        if (panel["PNMae_MB_Painel"].ToString() == "1")
-                            sbtxt.AppendLine(SN);
-                        
-                        if (panel["PNFilha_US_Painel"].ToString() == "1")
-                            sbtxt.AppendLine(filhaSN1);
-
-                        if(panel["PNFilha_LD_Painel"].ToString() == "1")
-                            sbtxt.AppendLine(filhaSN2);
-                        
-                        listaIDP.Add((int)dr["idProduct"]);
-
-                        filha1 = string.Empty;
-                        filha2 = string.Empty;
-                        SN = string.Empty;
-                        filhaSN1 = string.Empty;
-                        filhaSN2 = string.Empty;
-                        pcb = 0;
-                    }
-
-                    pcb++;
-                    linha++;
-
-                    if (linha == (qtddigitado * 2))
-                    {
-                        break;
+                        if (linha == (qtddigitado * 2))
+                        {
+                            break;
+                        }
                     }
                 }
 
-            }
+                if (!string.IsNullOrEmpty(PNFilha_IO))
+                {
+                    string sqlio = $@"select idproduct,Serial_Number ,WorkOrder ,SKU,Product,MAC,Filha_Serial_Number ,Filha_WorkOrder,Filha_Part_Number,Filha_Tipo ";
+                    sqlio += $@"from product p inner join Product_filha pf ";
+                    sqlio += $@"on p.idProduct =pf.ProductID ";
+                    sqlio += $@"where p.WorkOrder = '{txtWO_Number_Mae.Text}' and p.Status_Code = '0'";
 
-            try
-            {
-                File.WriteAllText(CaminhoLaiser, sbtxt.ToString());
+                    DataTable dttxtio = ConexaoDB.Carrega_Tabela(sqlio);
 
-                timer3.Enabled = true;
-                pictureBox2.Visible = true;
+                    txtQtd_Mae_laser.Text = dttxtio.Rows.Count.ToString();
 
-                var parametros = listaIDP.ToList();
+                    if (txtQtd_Mae_laser.Text == "0")
+                    {
+                        MessageBox.Show("Não existe registro para gerar o TXT !!!!");
+                        btnCancelar();
+                        return;
+                    }
 
-                string sqlupdate = $@"UPDATE product SET status_code = '1' WHERE idProduct IN ({string.Join(",", parametros)})";
+                    timer2.Enabled = true;
+                    btnMudarFile(false);
+
+                    SKU_ = dttxtio.Rows[0]["SKU"].ToString();
+                    var panel = ConexaoDB.Carrega_Tabela($@"select ps.PNMae_MB_Painel ,ps.PNFilha_IO_Painel , ps.PNFilha_US_Painel ,ps.PNFilha_LD_Painel  from product_sku ps where ps.SKU ='{SKU_}'").Rows[0];
+
+                    int qtddigitado = Convert.ToInt16(txtQtdLote.Text);
+
+                    foreach (DataRow dr in dttxtio.Rows)
+                    {
+                        if (pcb < qtdPCB)
+                        {
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
+                                dr["Serial_Number"].ToString() + "," +
+                                dr["Product"].ToString() + "," +
+                                dr["SKU"].ToString() + ",," +
+                                dr["MAC"].ToString());
+
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
+
+                            filha1 += dr["Filha_Serial_Number"].ToString() + ",,," + dr["Filha_Part_Number"].ToString() + ",," + Environment.NewLine;
+                            SN += dr["Serial_Number"].ToString() + Environment.NewLine;
+                            filhaSN1 += dr["Filha_Serial_Number"].ToString() + Environment.NewLine;
+
+                            listaIDP.Add((int)dr["idProduct"]);
+                        }
+                        else if (pcb == qtdPCB)
+                        {
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
+                               dr["Serial_Number"].ToString() + "," +
+                               dr["Product"].ToString() + "," +
+                               dr["SKU"].ToString() + ",," +
+                               dr["MAC"].ToString());
+
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
+
+                            filha1 += dr["Filha_Serial_Number"].ToString() + ",,," + dr["Filha_Part_Number"].ToString() + ",,";
+                            SN += dr["Serial_Number"].ToString();
+                            filhaSN1 += dr["Filha_Serial_Number"].ToString();
+
+                            sbtxt.AppendLine(filha1);
+                            if (panel["PNMae_MB_Painel"].ToString() == "1")
+                            {
+                                sbtxt.AppendLine(SN);
+                            }
+                            if (panel["PNFilha_IO_Painel"].ToString() == "1")
+                            {
+                                sbtxt.AppendLine(filhaSN1);
+                            }
+                            listaIDP.Add((int)dr["idProduct"]);
+
+                            // Reseta para o próximo painel
+                            filha1 = string.Empty;
+                            SN = string.Empty;
+                            filhaSN1 = string.Empty;
+                            pcb = 0;
+                        }
+
+                        pcb++;
+                        linha++;
+
+                        if (linha == (qtddigitado * qtdPCB))
+                        {
+                            break;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(PNFilha_US))
+                {
+                    string sql = $@"SELECT p.idProduct,p.serial_number,p.workorder,p.sku,p.product,p.MAC, ";
+                    sql += $@"GROUP_CONCAT(CASE WHEN pf.Filha_Serial_Number LIKE '%US' ";
+                    sql += $@"THEN CONCAT(pf.Filha_Serial_Number, ',,,', pf.Filha_Part_Number, ',,') END) AS FILHA_US,";
+                    sql += $@"GROUP_CONCAT(CASE WHEN pf.Filha_Serial_Number LIKE '%LD'";
+                    sql += $@"THEN CONCAT(pf.Filha_Serial_Number, ',,,', pf.Filha_Part_Number, ',,') END) AS FILHA_LD ";
+                    sql += $@"FROM product p ";
+                    sql += $@"INNER JOIN product_filha pf ";
+                    sql += $@"ON p.idProduct = pf.ProductID WHERE ";
+                    sql += $@"p.WorkOrder = '{txtWO_Number_Mae.Text}' ";
+                    sql += $@"AND p.status_Code = '0' ";
+                    sql += $@"GROUP BY ";
+                    sql += $@"p.idProduct,";
+                    sql += $@"p.serial_number,";
+                    sql += $@"p.workorder,";
+                    sql += $@"p.sku,";
+                    sql += $@"p.product,";
+                    sql += $@"p.MAC ";
+                    sql += $@"ORDER BY ";
+                    sql += $@"p.idProduct;";
+
+                    DataTable dttxt = ConexaoDB.Carrega_Tabela(sql);
+
+
+                    txtQtd_Mae_laser.Text = dttxt.Rows.Count.ToString();
+
+                    if (txtQtd_Mae_laser.Text == "0")
+                    {
+                        MessageBox.Show("Não existe registro para gerar o TXT !!!!");
+                        return;
+                    }
+
+                    timer2.Enabled = true;
+                    btnCarregarTXT.Enabled = false;
+
+                    listaIDP.Clear();
+
+                    int qtddigitado = Convert.ToInt16(txtQtdLote.Text);
+
+                    SKU_ = dttxt.Rows[0]["SKU"].ToString();
+                    var panel = ConexaoDB.Carrega_Tabela($@"select ps.PNMae_MB_Painel ,ps.PNFilha_IO_Painel , ps.PNFilha_US_Painel ,ps.PNFilha_LD_Painel  from product_sku ps where ps.SKU ='{SKU_}'").Rows[0];
+
+                    foreach (DataRow dr in dttxt.Rows)
+                    {
+                        if (pcb < qtdPCB)
+                        {
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
+                                dr["Serial_Number"].ToString() + "," +
+                                dr["Product"].ToString() + "," +
+                                dr["SKU"].ToString() + ",," +
+                                dr["MAC"].ToString());
+
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
+
+                            filha1 += dr["FILHA_US"].ToString() + "\n";
+                            filha2 += dr["FILHA_LD"].ToString() + "\n";
+                            SN += dr["Serial_Number"].ToString() + "\n";
+                            filhaSN1 += dr["FILHA_US"].ToString().Substring(0, 16) + "\n";
+                            filhaSN2 += dr["FILHA_LD"].ToString().Substring(0, 16) + "\n";
+                            listaIDP.Add((int)dr["idProduct"]);
+
+                        }
+                        else if (pcb == qtdPCB)
+                        {
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString() + "," +
+                               dr["Serial_Number"].ToString() + "," +
+                               dr["Product"].ToString() + "," +
+                               dr["SKU"].ToString() + ",," +
+                               dr["MAC"].ToString());
+
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(0, 8));
+                            sbtxt.AppendLine(dr["Serial_Number"].ToString().Substring(8, 8));
+
+                            filha1 += dr["FILHA_US"].ToString();
+                            filha2 += dr["FILHA_LD"].ToString();
+                            SN += dr["Serial_Number"].ToString();
+                            filhaSN1 += dr["FILHA_US"].ToString().Substring(0, 16);
+                            filhaSN2 += dr["FILHA_LD"].ToString().Substring(0, 16);
+                            sbtxt.AppendLine(filha1);
+                            sbtxt.AppendLine(filha2);
+
+                            if (panel["PNMae_MB_Painel"].ToString() == "1")
+                                sbtxt.AppendLine(SN);
+
+                            if (panel["PNFilha_US_Painel"].ToString() == "1")
+                                sbtxt.AppendLine(filhaSN1);
+
+                            if (panel["PNFilha_LD_Painel"].ToString() == "1")
+                                sbtxt.AppendLine(filhaSN2);
+
+                            listaIDP.Add((int)dr["idProduct"]);
+
+                            filha1 = string.Empty;
+                            filha2 = string.Empty;
+                            SN = string.Empty;
+                            filhaSN1 = string.Empty;
+                            filhaSN2 = string.Empty;
+                            pcb = 0;
+                        }
+
+                        pcb++;
+                        linha++;
+
+                        if (linha == (qtddigitado * 2))
+                        {
+                            break;
+                        }
+                    }
+
+                }
+
                 try
                 {
-                    ConexaoDB.CRUD_tabela(sqlupdate);
+                    File.WriteAllText(CaminhoLaiser, sbtxt.ToString());
+                    File.WriteAllText(CaminhoLaiserBK, sbtxt.ToString());
+
+                    var parametros = listaIDP.ToList();
+
+                    string sqlupdate = $@"UPDATE product SET status_code = '1' WHERE idProduct IN ({string.Join(",", parametros)})";
+                    try
+                    {
+                        ConexaoDB.CRUD_tabela(sqlupdate);
+                    }
+                    catch (MySqlException erre)
+                    {
+                        MessageBox.Show($@"Erro ao atualiza DB");
+                        txtListaScanner.Text += erre.ToString() + Environment.NewLine;
+                        txtListaScanner.SelectionStart = txtListaScanner.Text.Length;
+                        txtListaScanner.ScrollToCaret();
+                    }
+
+                    txtListaScanner.Text += "==============================================================" + Environment.NewLine;
+                    txtListaScanner.Text += $@"Status - {listaIDP.Count} registros para Laiser realizar...." + Environment.NewLine;
+                    txtListaScanner.SelectionStart = txtListaScanner.Text.Length;
+                    txtListaScanner.ScrollToCaret();
+
+                    txtWO_Number_Mae.Enabled = false;
+                    txtWO_Number_Filha1.Enabled = false;
+                    txtWO_Number_Filha2.Enabled = false;
+
+                    timer3.Enabled = true;
+                    pictureBox2.Visible = true;
                 }
-                catch (MySqlException erre)
+                catch (Exception)
                 {
-                    MessageBox.Show($@"Erro ao atualiza DB");
-                    txtListaScanner.Text += erre.ToString() + Environment.NewLine;
+                    MessageBox.Show($@"Erro ao atualiza TXT");
+                    txtListaScanner.Text += CaminhoLaiser;
                     txtListaScanner.SelectionStart = txtListaScanner.Text.Length;
                     txtListaScanner.ScrollToCaret();
                 }
-
-                txtListaScanner.Text += "==============================================================" + Environment.NewLine;
-                txtListaScanner.Text += $@"Status - {listaIDP.Count} registros para Laiser realizar...." + Environment.NewLine;
-                txtListaScanner.SelectionStart = txtListaScanner.Text.Length;
-                txtListaScanner.ScrollToCaret();
-
-
-                txtWO_Number_Mae.Enabled = false;
-                txtWO_Number_Filha1.Enabled = false;
-                txtWO_Number_Filha2.Enabled = false;
-            }
-            catch (Exception)
-            {
-                MessageBox.Show($@"Erro ao atualiza TXT");
-                txtListaScanner.Text += CaminhoLaiser;
-                txtListaScanner.SelectionStart = txtListaScanner.Text.Length;
-                txtListaScanner.ScrollToCaret();
             }
         }
 
-        
+
 
         private void txtModelo_PN_TextChanged(object sender, EventArgs e)
         {
@@ -519,7 +830,7 @@ namespace WorkOrderL06
                 qtdPCBFILHA = product_SKU.QtdFilhas;
 
                 int qtdregistro = regWOMB.Items.Count;
-                
+
                 string maemodelo = string.Empty;
                 string filhamodelo1 = string.Empty;
                 string filhamodelo2 = string.Empty;
@@ -565,7 +876,7 @@ namespace WorkOrderL06
                     txtPlaca3.Text = "";
                 }
 
-                
+
 
                 PNMae_MB = product_SKU.PNMae_MB;
                 PNFilha_IO = product_SKU.PNFilha_IO;
@@ -573,7 +884,7 @@ namespace WorkOrderL06
                 PNFilha_US = product_SKU.PNFilha_US;
 
                 txtInformacaoMae.Text += textoinformacao;
-                
+
                 txtListaScanner.Text += product_SKU.Product + Environment.NewLine;
                 txtListaScanner.Text += product_SKU.SKU + Environment.NewLine;
                 txtListaScanner.Text += product_SKU.Customer + Environment.NewLine;
@@ -584,7 +895,7 @@ namespace WorkOrderL06
                 txtListaScanner.Text += product_SKU.PNFilha_US + Environment.NewLine;
                 txtListaScanner.Text += product_SKU.PNFilha_LD + Environment.NewLine;
 
-               
+
                 int ACHOP_S = ConexaoDB.CRUDValor_tabela($@"select ID from Product_SKU where SKU = '{regWOMB.PartNumber}'");
 
                 if (ACHOP_S > 0)
@@ -593,7 +904,7 @@ namespace WorkOrderL06
                 }
                 else
                 {
-                    MessageBox.Show("Precisa cadastrar SKU !!!!  -  " + regWOMB.PartNumber.ToString());                       
+                    MessageBox.Show("Precisa cadastrar SKU !!!!  -  " + regWOMB.PartNumber.ToString());
                     txtListaScanner.Text += "SKU Product_SKU incluir SKU: " + regWOMB.PartNumber.ToString() + Environment.NewLine;
                     return retorno;
                 }
@@ -604,7 +915,7 @@ namespace WorkOrderL06
                 int regMAX = 2000;
                 int idRegistro = 0;
 
-                int ACHOP = ConexaoDB.CRUDValor_tabela($@"select count(*) from product where Serial_Number = '{regWOMB.Items[qtdregistro-1].SerialNumber}'");
+                int ACHOP = ConexaoDB.CRUDValor_tabela($@"select count(*) from product where Serial_Number = '{regWOMB.Items[qtdregistro - 1].SerialNumber}'");
                 if (ACHOP > 0)
                 {
                     //MessageBox.Show("Seriais ja incluido no Banco -> Product  -  " + regWOMB.PartNumber.ToString());
@@ -612,7 +923,7 @@ namespace WorkOrderL06
                     retorno = true;
                     return retorno;
                 }
-                
+
 
                 foreach (var item in regWOMB.Items)
                 {
@@ -639,7 +950,7 @@ namespace WorkOrderL06
                             product_SKU.Product,
                             product_SKU.Customer,
                             gravaMAC);
-                   
+
                     // txtListaScanner.Text += item.SerialNumber + Environment.NewLine;
 
                     contaREG++;
@@ -660,7 +971,7 @@ namespace WorkOrderL06
                     sb.Clear();
                 }
 
-                txtListaScanner.Text += "Ultimo Registro :"  + idRegistro.ToString();
+                txtListaScanner.Text += "Ultimo Registro :" + idRegistro.ToString();
 
                 txtQtd_Mae_laser.Text = ConexaoDB.CRUDValor_tabela($@"select count(*) from product where WorkOrder = '{regWOMB.WorkOrder}' and Status_Code = '0'").ToString();
                 txtQtd_Mae_texto.Text = ConexaoDB.CRUDValor_tabela($@"select count(*) from product where WorkOrder = '{regWOMB.WorkOrder}' and Status_Code = '1'").ToString();
@@ -692,7 +1003,7 @@ namespace WorkOrderL06
         private void CarregaFilhaIO(string _WOM)
         {
             regWOIO = CarregaWO(_WOM);
-            int qtdFilha = regWOIO.Items.Count() ;
+            int qtdFilha = regWOIO.Items.Count();
             txtQtd_Filha1.Text = qtdFilha.ToString();
             if (regWOIO == null)
             {
@@ -702,7 +1013,7 @@ namespace WorkOrderL06
                 return;
             }
 
-            if (regWOIO.Items[0].SerialNumber.Substring(14,2) != "IO")
+            if (regWOIO.Items[0].SerialNumber.Substring(14, 2) != "IO")
             {
                 MessageBox.Show("WorkOrder Mãe não encontrada com serial final IO  !!!!");
                 txtWO_Number_Filha1.Text = "";
@@ -718,7 +1029,7 @@ namespace WorkOrderL06
                 return;
             }
 
-            if(txtQtd_Filha1.Text != txtQtd_Mae.Text)
+            if (txtQtd_Filha1.Text != txtQtd_Mae.Text)
             {
                 MessageBox.Show("Quantdade diferrente da MB encontrado  !!!!");
                 txtWO_Number_Filha1.Text = "";
@@ -728,7 +1039,7 @@ namespace WorkOrderL06
 
             txtQtd_Filha1.Text = regWOIO.Items.Count.ToString();
 
-            int ACHOP_S = ConexaoDB.CRUDValor_tabela($@"select ID from Product_Filha where Filha_Serial_Number = '{regWOIO.Items[qtdFilha-1].SerialNumber}'");
+            int ACHOP_S = ConexaoDB.CRUDValor_tabela($@"select ID from Product_Filha where Filha_Serial_Number = '{regWOIO.Items[qtdFilha - 1].SerialNumber}'");
 
             if (ACHOP_S > 0)
             {
@@ -842,7 +1153,7 @@ namespace WorkOrderL06
             }
 
             DataTable dtMB = ConexaoDB.Carrega_Tabela($@"select idProduct from product where workOrder='{txtWO_Number_Mae.Text}'");
-            
+
             listIDP.Clear();
             foreach (DataRow dr in dtMB.Rows)
             {
@@ -855,7 +1166,7 @@ namespace WorkOrderL06
             int contaREG = 0;
             int regMAX = 2000;
             int qtdRegistro = regWOUS.Items.Count();
-            
+
             int listaREG = 0;
 
             foreach (var item in regWOUS.Items)
@@ -982,7 +1293,7 @@ namespace WorkOrderL06
 
                 listaREG++;
 
-                 //  txtListaScanner.Text += item.SerialNumber + Environment.NewLine;
+                //  txtListaScanner.Text += item.SerialNumber + Environment.NewLine;
 
                 contaREG++;
 
@@ -1006,6 +1317,7 @@ namespace WorkOrderL06
 
         private void txtWO_Number_Mae_KeyUp(object sender, KeyEventArgs e)
         {
+            
             if (e.KeyCode == Keys.Enter)
             {
                 if (txtWO_Number_Mae.Text.Length == 14)
@@ -1015,12 +1327,12 @@ namespace WorkOrderL06
                     {
                         MessageBox.Show("Não existe WorkOrder !!!!");
                         return;
-                    }                    
-                    if (CarregaMAE(txtWO_Number_Mae.Text)==false)
+                    }
+                    if (CarregaMAE(txtWO_Number_Mae.Text) == false)
                     {
                         txtWO_Number_Mae.Text = "";
                         txtWO_Number_Mae.Focus();
-                        return;     
+                        return;
                     }
                     CarregaFoto();
                     txtPN_Mae.Text = "";
@@ -1128,10 +1440,10 @@ namespace WorkOrderL06
             }
         }
         private void txtPN_Mae_KeyUp(object sender, KeyEventArgs e)
-        {   
+        {
             if (e.KeyCode == Keys.Enter)
             {
-                if(string.IsNullOrEmpty(txtPN_Mae.Text))
+                if (string.IsNullOrEmpty(txtPN_Mae.Text))
                 {
                     txtPN_Mae.Text = "";
                     txtPN_Mae.Focus();
@@ -1155,7 +1467,7 @@ namespace WorkOrderL06
                         }
                     }
                     else
-                    {                         
+                    {
                         MessageBox.Show("PN Mãe não corresponde com o PN da WorkOrder");
                         txtPN_Mae.Text = "";
                         txtPN_Mae.Focus();
@@ -1172,7 +1484,7 @@ namespace WorkOrderL06
 
         private void btnMudarFile(bool someParameter)
         {
-            if(someParameter)
+            if (someParameter)
             {
                 btnSair.Visible = someParameter;
                 btnCarregarTXT.BackColor = Color.GreenYellow;
@@ -1187,7 +1499,6 @@ namespace WorkOrderL06
                 btnCarregarTXT.ForeColor = Color.White;
                 btnCarregarTXT.Enabled = someParameter;
             }
-
         }
 
 
@@ -1203,7 +1514,7 @@ namespace WorkOrderL06
 
             txtWO_Number_Filha1.Text = "";
             txtQtd_Filha1.Text = "0";
-           
+
             txtWO_Number_Filha2.Text = "";
             txtQtd_Filha2.Text = "0";
 
@@ -1214,10 +1525,6 @@ namespace WorkOrderL06
             txtWO_Number_Mae.Focus();
         }
 
-        private void txtWO_Number_Mae_TextChanged(object sender, EventArgs e)
-        {
-
-        }
 
         private void txtWO_Number_Filha2_KeyUp(object sender, KeyEventArgs e)
         {
@@ -1274,7 +1581,7 @@ namespace WorkOrderL06
         {
             if (e.KeyCode == Keys.Enter)
             {
-                if (txtQtdLote.Text == "0" || string.IsNullOrEmpty(txtQtdLote.Text))    
+                if (txtQtdLote.Text == "0" || string.IsNullOrEmpty(txtQtdLote.Text))
                 {
                     MessageBox.Show("Quantidade do lote deve ser maior que zero.");
                     txtQtdLote.Text = "";
@@ -1287,7 +1594,18 @@ namespace WorkOrderL06
 
         private void timer1_Tick(object sender, EventArgs e)
         {
-            lblDataHora.Text = DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss");
+            lblDataHora.Text = "V1.2 -> " + DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss");
+
+            string dataAtual = DateTime.Now.ToString("yyyyMMdd");
+
+            if (_dataWatcher != dataAtual)
+            {
+                _dataWatcher = dataAtual;
+
+                Log($"Mudança de data detectada. Reiniciando Watcher para {_dataWatcher}");
+
+                IniciarWatcher();
+            }
         }
 
         private void timer2_Tick(object sender, EventArgs e)
@@ -1321,7 +1639,7 @@ namespace WorkOrderL06
                     pictureBox2.Visible = false;
                     btnMudarFile(true);
                     timer2.Enabled = false;
-                    
+
                 }
                 else
                 {
@@ -1332,21 +1650,6 @@ namespace WorkOrderL06
                     txtListaScanner.ScrollToCaret();
                 }
             }
-        }
-
-        bool SomenteEspacos(string conteudo)
-        {
-            if (string.IsNullOrEmpty(conteudo))
-                return true;
-
-            
-
-            for (int i = 0; i < conteudo.Length; i++)
-            {
-                if (conteudo[i] != ' ')
-                    return false;
-            }
-            return true;
         }
 
         private void button1_Click(object sender, EventArgs e)
@@ -1366,7 +1669,7 @@ namespace WorkOrderL06
         private void textBox8_KeyUp(object sender, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Tab)
-            { 
+            {
                 txtListaScanner.Text += textBox8.Text + Environment.NewLine;
                 txtListaScanner.SelectionStart = txtListaScanner.Text.Length;
                 txtListaScanner.ScrollToCaret();
@@ -1378,12 +1681,12 @@ namespace WorkOrderL06
         private void timer3_Tick(object sender, EventArgs e)
         {
             if (lblAguardeLaiser.Visible)
-            { 
-               lblAguardeLaiser.Visible = false;
-            }
-            else 
             {
-               lblAguardeLaiser.Visible = true; 
+                lblAguardeLaiser.Visible = false;
+            }
+            else
+            {
+                lblAguardeLaiser.Visible = true;
             }
 
             pictureBox2.Left = posicao + (int)DateTime.Now.Second;
@@ -1419,6 +1722,51 @@ namespace WorkOrderL06
         private void txtPN_Mae_TextChanged(object sender, EventArgs e)
         {
 
+        }
+
+        private void Log(string mensagem)
+        {
+            try
+            {
+                string pasta = Path.Combine(
+                    AppDomain.CurrentDomain.BaseDirectory,
+                    "Logs");
+
+                Directory.CreateDirectory(pasta);
+
+                string logPath = Path.Combine(
+                    pasta,
+                    "service_log.txt");
+
+                lock (_logLock)
+                {
+                    File.AppendAllText(
+                        logPath,
+                        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} - {mensagem}{Environment.NewLine}");
+                }
+            }
+            catch
+            {
+                // Nunca derrubar o serviço por falha de log
+            }
+        }
+
+        private void button2_Click(object sender, EventArgs e)
+        {
+            using (Form2 frm = new Form2())
+            {
+                frm.WorkOrder = txtWO_Number_Mae.Text;  
+                if (frm.ShowDialog() == DialogResult.OK)
+                {
+                    MessageBox.Show(
+                        "Executar UPDATE");
+                }
+            }
+        }
+
+        private void button3_Click(object sender, EventArgs e)
+        {
+            AtualisaDB();
         }
     }
 }
