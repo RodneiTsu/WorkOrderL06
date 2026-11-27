@@ -288,15 +288,10 @@ namespace WorkOrderL06
                 watcher.Dispose();
                 watcher = null;
             }
-
             // Loop de tentativa de reconexão
-            
-
             // Reinicia o monitoramento
             IniciarWatcher();
-
-            // Processa todos os arquivos que surgiram enquanto a rede esteve fora do ar
-            
+            // Processa todos os arquivos que surgiram enquanto a rede esteve fora do ar          
         }
 
         public static bool AguardarArquivoLiberado(string diretorio, int timeoutSegundos = 30)
@@ -426,9 +421,7 @@ namespace WorkOrderL06
                     return;
                 }
 
-
                 string conteudo = File.ReadAllText(CaminhoLaiser);
-
 
                 if (string.IsNullOrEmpty(conteudo) || conteudo.All(char.IsWhiteSpace))
                 {
@@ -450,7 +443,6 @@ namespace WorkOrderL06
                     return;
                 }
                 
-
                 string SSNIGUAL = string.Empty;
                 int linha = 0;
                 int pcb = 1;
@@ -461,7 +453,6 @@ namespace WorkOrderL06
                 string filhaSN1 = string.Empty;
                 string filhaSN2 = string.Empty;
                 string SKU_ = "";
-
 
                 StringBuilder sbtxt = new StringBuilder();
 
@@ -485,11 +476,8 @@ namespace WorkOrderL06
 
                     }
 
-
-
                     SKU_ = dttxtMB.Rows[0]["SKU"].ToString();
                     var panel = ConexaoDB.Carrega_Tabela($@"select ps.PNMae_MB_Painel ,ps.PNFilha_IO_Painel , ps.PNFilha_US_Painel ,ps.PNFilha_LD_Painel  from product_sku ps where ps.SKU ='{SKU_}'").Rows[0];
-
 
                     if (txtQtd_Mae_laser.Text == "0")
                     {
@@ -645,7 +633,6 @@ namespace WorkOrderL06
 
                     DataTable dttxt = ConexaoDB.Carrega_Tabela(sql);
 
-
                     txtQtd_Mae_laser.Text = dttxt.Rows.Count.ToString();
 
                     if (txtQtd_Mae_laser.Text == "0")
@@ -783,16 +770,6 @@ namespace WorkOrderL06
 
         }
 
-        private void groupBox3_Enter(object sender, EventArgs e)
-        {
-
-        }
-
-        private void groupBox2_Enter(object sender, EventArgs e)
-        {
-
-        }
-
         private RegResponseWO CarregaWO(string _WO)
         {
             var token = result.Find();
@@ -876,8 +853,6 @@ namespace WorkOrderL06
                     txtPlaca3.Text = "";
                 }
 
-
-
                 PNMae_MB = product_SKU.PNMae_MB;
                 PNFilha_IO = product_SKU.PNFilha_IO;
                 PNFilha_LD = product_SKU.PNFilha_LD;
@@ -894,7 +869,6 @@ namespace WorkOrderL06
                 txtListaScanner.Text += product_SKU.PNFilha_IO + Environment.NewLine;
                 txtListaScanner.Text += product_SKU.PNFilha_US + Environment.NewLine;
                 txtListaScanner.Text += product_SKU.PNFilha_LD + Environment.NewLine;
-
 
                 int ACHOP_S = ConexaoDB.CRUDValor_tabela($@"select ID from Product_SKU where SKU = '{regWOMB.PartNumber}'");
 
@@ -923,7 +897,6 @@ namespace WorkOrderL06
                     retorno = true;
                     return retorno;
                 }
-
 
                 foreach (var item in regWOMB.Items)
                 {
